@@ -33,3 +33,4 @@ export const builder = new SchemaBuilder<{
 
 builder.addScalarType("DateTime", DateTimeISOResolver);
 builder.queryType({});
+builder.mutationType({});
