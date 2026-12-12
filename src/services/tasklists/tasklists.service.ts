@@ -2,6 +2,7 @@ import { mapPrismaError } from "../../errors.js";
 import type { Prisma, PrismaClient, TaskList } from "../../generated/prisma/client.js";
 
 type TaskListsQuery = Pick<Prisma.TaskListDefaultArgs, "select" | "include">;
+type CreateTaskListInput = { title: string };
 
 export class TaskListsService {
   private readonly _prisma: PrismaClient;
@@ -19,6 +20,25 @@ export class TaskListsService {
       });
     } catch (error) {
       throw mapPrismaError(error, { entity: "TaskList" });
+    }
+  }
+
+  /** Create an empty task list. */
+  async create({ title }: CreateTaskListInput, query: TaskListsQuery = {}): Promise<TaskList> {
+    try {
+      return await this._prisma.taskList.create({ ...query, data: { title } });
+    } catch (error) {
+      throw mapPrismaError(error, { entity: "TaskList" });
+    }
+  }
+
+  /** Delete a task list. Its tasks are deleted by the database - cascade. */
+  async delete(id: string): Promise<string> {
+    try {
+      const deleted = await this._prisma.taskList.delete({ where: { id }, select: { id: true } });
+      return deleted.id;
+    } catch (error) {
+      throw mapPrismaError(error, { entity: "TaskList", id });
     }
   }
 }

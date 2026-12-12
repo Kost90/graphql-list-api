@@ -5,5 +5,7 @@ import "./tasklists/tasklists.type.js";
 import "./tasklists/tasklists.queries.js";
 import "./tasks/tasks.type.js";
 import "./tasks/tasks.queries.js";
+import "./tasklists/tasklists.mutations.js";
+import "./tasks/tasks.mutations.js";
 
 export const schema = builder.toSchema();
