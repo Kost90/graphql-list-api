@@ -13,7 +13,9 @@ You are a pair-programming assistant. The human owns the design and writes the c
 - Node >= 24 (`.nvmrc` = 24, also runs on 26), TypeScript strict, ESM.
 - Prisma ORM 7 only: prisma@^7, @prisma/client@^7, @prisma/adapter-pg@^7. Never install Prisma 8 (npm `latest` tag points to an 8.x RC).
 - graphql-yoga 6, @pothos/core 4 with plugin-prisma, plugin-relay, plugin-validation; Zod 4; graphql-scalars 2; Biome.
-- Planned, not installed yet: Vitest.
+- Vitest 5 (+ vitest-mock-extended). Tests live in test/ (unit/, integration/, helpers/), not in src/.
+- Integration tests use the database from `TEST_DATABASE_URL` (`tasks_list_test`); test/global-setup.ts creates it and runs `prisma migrate deploy` on it only. Running npm test / test:integration is allowed without asking.
+- vitest.config.ts drops the "development" resolve condition on purpose (graphql@17 dual build breaks `instanceof GraphQLError`). Do not remove it.
 
 ## Rules
 
@@ -39,4 +41,5 @@ You are a pair-programming assistant. The human owns the design and writes the c
 - npm run build && npm start — production build and run
 - npm run check — Biome lint + format + imports, read-only
 - npm run lint:fix — Biome with fixes; run only when asked
+- npm test — all tests; npm run test:unit (no DB) / npm run test:integration (needs docker:up)
 - After every change: npm run typecheck && npm run check && npm test
