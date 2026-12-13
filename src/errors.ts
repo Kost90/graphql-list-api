@@ -79,13 +79,19 @@ export function mapPrismaError(
 
   switch (err.code) {
     case "P2025":
-      return new NotFoundError(ctx.entity, ctx.id ?? "unknown", { cause: err });
+      return new NotFoundError(ctx.entity, ctx.id ?? "unknown", {
+        cause: err,
+      });
     case "P2002":
       return new ConflictError(`${ctx.entity} violates a unique constraint`, {
         cause: err,
       });
     case "P2003":
       return new BadUserInputError(`${ctx.entity} references a record that does not exist`);
+    case "P2034":
+      return new ConflictError(`${ctx.entity} was modified concurrently, please retry`, {
+        cause: err,
+      });
     default:
       return err;
   }

@@ -1,27 +1,34 @@
 import { builder } from "../builder.js";
 import { idSchema } from "../validations.js";
 
-/**
- * Return a cursor-paginated page of tasks for a given list, ordered by position.
- * Can be filtered by completed status.
- */
 builder.queryField("tasks", (t) =>
   t.prismaConnection({
     type: "Task",
     cursor: "id",
+    description:
+      "Tasks of a list ordered by position, cursor-paginated. Can be filtered by completion status.",
     args: {
-      taskListId: t.arg.id({ required: true, validate: idSchema }),
-      completed: t.arg.boolean(),
+      taskListId: t.arg.id({
+        required: true,
+        validate: idSchema,
+        description: "ID of the list to read tasks from.",
+      }),
+      completed: t.arg.boolean({
+        description:
+          "If set, return only completed (true) or only open (false) tasks. Positions are not renumbered by the filter.",
+      }),
     },
     resolve: (query, _root, args, ctx) => ctx.services.tasksService.listByTaskList(args, query),
   }),
 );
 
-/** Return a task by id. */
 builder.queryField("task", (t) =>
   t.prismaField({
     type: "Task",
-    args: { id: t.arg.id({ required: true, validate: idSchema }) },
+    description: "A task by its ID.",
+    args: {
+      id: t.arg.id({ required: true, validate: idSchema, description: "ID of the task." }),
+    },
     resolve: (query, _root, args, ctx) => ctx.services.tasksService.getById(args.id, query),
   }),
 );

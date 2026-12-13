@@ -13,3 +13,10 @@ export const updateTaskInputSchema = z
   .refine((d) => d.title != null || d.completed != null, {
     error: "At least one field (title or completed) must be provided",
   });
+
+export const moveTaskInputSchema = z.object({
+  id: idSchema,
+  // Omitted or null: the task stays in its current list.
+  taskListId: idSchema.nullish(),
+  position: positionSchema,
+});
