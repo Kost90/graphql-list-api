@@ -87,7 +87,9 @@ export function mapPrismaError(
         cause: err,
       });
     case "P2003":
-      return new BadUserInputError(`${ctx.entity} references a record that does not exist`);
+      return new BadUserInputError(`${ctx.entity} references a record that does not exist`, {
+        cause: err,
+      });
     case "P2034":
       return new ConflictError(`${ctx.entity} was modified concurrently, please retry`, {
         cause: err,
