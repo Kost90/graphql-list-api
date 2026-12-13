@@ -93,7 +93,6 @@ npm run dev
 │   └── generated/         # Generated Prisma client (git-ignored)
 ├── test/
 │   ├── unit/              # Unit tests (mocked Prisma, no database)
-│   ├── integration/       # Integration tests (real PostgreSQL)
 │   ├── helpers/           # Seeding, assertions, GraphQL client, Prisma mock
 │   ├── setup/             # Per-file setup (clean tables before each test)
 │   └── global-setup.ts    # Creates and migrates the test database
@@ -103,6 +102,81 @@ npm run dev
 ├── biome.json             # Biome lint/format config
 └── tsconfig.json
 ```
+
+## Decisions
+
+### Pothos with the Prisma plugin
+
+GraphQL types are defined with `builder.prismaObject`, so they are built on the Prisma models:
+
+- field types come from the Prisma model, so there are no hand-written shapes to keep in sync;
+- `t.relation("taskList")` and `t.relationCount("tasks")` are resolved from the parent query: the plugin reads the GraphQL selection and adds `include` / `_count` to it. Resolvers receive this as `query` and spread it into the Prisma call, so relations do not cause N+1 queries and no hand-written DataLoader is needed;
+- `t.prismaConnection` gives cursor pagination on top of Prisma's `cursor`.
+
+The alternative is `builder.objectRef<Task>("Task").implement({ ... })` with a plain TypeScript type. It decouples the API from the database, but then every relation needs its own resolver plus a DataLoader against N+1, and connections are built by hand. Here the API is close to the data model, so `prismaObject` is the simpler choice. In an app where the API and the storage diverge, `objectRef` with service-level types would be worth it.
+
+### Pagination
+
+`tasks` is a Relay connection (`first`/`after`, `last`/`before`), ordered by `position`. The cursor is the task `id`. The default page size is 20 and the maximum is 50 (`maxConnectionSize`): a larger `first` is clamped to 50, not rejected.
+
+**Why a cursor and not an offset.** With `OFFSET n` the database still reads the first `n` rows and discards them, and the page boundary is a row number, so it shifts when rows before it change. A cursor points at a task: Prisma looks up that task's `position` and continues after it, using the `(taskListId, position)` index. For lists of to-do size the speed difference is small; the main gain is that the page boundary is tied to a task, not to a row number.
+
+**What a client sees if the list changes between pages.** Pages are not a snapshot. Let X be the last task of the previous page (the `after` cursor):
+
+- **Task added**: it is appended at the end and appears on a later page. Nothing is skipped or repeated.
+- **Task deleted before X**: X and the tasks after it move up by one, and the next page still starts right after X. Nothing is skipped.
+- **Task deleted after X**: it is simply not returned.
+- **Task moved across X**: moved from an already read page to after X, it is seen twice; moved from after X to before X, it is never seen.
+- **X itself moved**: the next page continues from X's new place, so a range of tasks can be skipped or repeated.
+
+With an offset, any change _before_ the boundary shifts the page: a delete or a move out of the already read part skips a task, and a move into it repeats one. With a cursor, only changes that involve X or cross it matter. The one advantage of an offset, jumping straight to page N, is not something a to-do client needs.
+
+Every task returns its `position`, so a client that needs a consistent view can detect a change and reload from the first page.
+
+### Ordering
+
+Every task has an integer `position`, and in each list positions are exactly `0..n-1` (dense). The unique constraint on `(taskListId, position)` guarantees that every task has exactly one place in its list, and reads use `ORDER BY position`, so a list returns the same order until something changes.
+
+- **add**: `position = number of tasks in the list`, so new tasks go to the end.
+- **delete**: the tasks after the deleted one move up by one.
+- **move**: one `updateMany` shifts the tasks between the old and the new place, then the task gets its new position. The unique constraint is `DEFERRABLE` (migration `20261213160919_task_position_deferrable_unique`) and is set to `DEFERRED` inside the move, so it is checked at commit, not after each row.
+
+**Why dense integers.** `position` is the index itself, so checking a target position and appending a task are trivial, and reading is a plain `ORDER BY`. The cost is that move and delete update O(n) rows, but in a single `UPDATE`, which is fine for to-do lists. Alternatives considered:
+
+- fractional indexing / LexoRank: one row per move, but the keys grow and need rebalancing, and `position` is no longer an index;
+- a linked list (`prevId`): cheap moves, but reading in order needs a recursive query.
+
+**Two moves on the same list at once.** Add, move and delete run in a `Serializable` transaction. PostgreSQL commits one of them and aborts the other with a serialization failure; `mapPrismaError` turns it (`P2034`, or `P2002` from the deferred unique check) into `CONFLICT` (for `P2034` the message is "was modified concurrently, please retry", for `P2002` "violates a unique constraint"). The losing transaction is rolled back completely, so the order is never left half-changed. The server does not retry; the client does.
+
+### Deleting a list
+
+`deleteTaskList` deletes the list and all its tasks (`onDelete: Cascade`, done by PostgreSQL in the same statement) and returns the ID of the deleted list. An unknown ID gives `NOT_FOUND`. A task cannot exist without a list (`taskListId` is required), and the alternatives (refusing to delete a non-empty list, or moving its tasks to another list) need extra API that the assignment does not ask for.
+
+### Error handling
+
+- `AppError` (in `src/errors.ts`) extends `GraphQLError` and puts a machine-readable `code` (`NOT_FOUND`, `BAD_USER_INPUT`, `CONFLICT`, `INTERNAL_SERVER_ERROR`) into `extensions`, next to the human-readable `message`. Subclasses: `NotFoundError`, `BadUserInputError`, `ConflictError`.
+- Zod validation failures (via `@pothos/plugin-validation`) become `BAD_USER_INPUT`, with the Zod issues in `extensions.issues`.
+- Services catch Prisma errors and map them with `mapPrismaError`: `P2025` → `NOT_FOUND`, `P2002` / `P2034` → `CONFLICT`, `P2003` → `BAD_USER_INPUT`. Any other error is passed on unchanged.
+- Yoga's `maskError` lets `AppError` through and masks every other error as "Unexpected error." (and logs it on the server), so Prisma errors never reach the client.
+- Thrown exceptions were chosen over typed results (e.g. Neverthrow): GraphQL already has a standard error channel, and resolvers stay simple.
+
+Example (`task` with an unknown ID, shortened):
+
+```json
+{
+  "errors": [
+    {
+      "message": "Task with id \"5f0c…\" was not found",
+      "path": ["task"],
+      "extensions": { "entity": "Task", "id": "5f0c…", "code": "NOT_FOUND", "statusCode": 404 }
+    }
+  ]
+}
+```
+
+### What I chose to test
+
+See [What is tested and why](#what-is-tested-and-why) below.
 
 ## Testing
 
@@ -133,32 +207,26 @@ The helpers live in `test/helpers/`:
 | `expectDensePositions(listId)` | Assert positions are exactly `0..n-1`: no gaps and no duplicates                         |
 | `executeOperation({ query })`  | Run a GraphQL operation through the real Yoga instance (validation, error masking)       |
 | `createPrismaMock()`           | Deep mock of `PrismaClient` for unit tests; `$transaction` runs its callback on the mock |
+| `makeTask()`, `makeTaskList()` | Full rows for mocked Prisma calls; pass only the fields the test cares about             |
+| `prismaError(code)`            | A `PrismaClientKnownRequestError` with the given code (`P2025`, `P2034`, ...)            |
 
 ### What is tested and why
 
 > Draft: update it to match the final tests.
 
-**`moveTask` is tested mainly against a real PostgreSQL.** Its correctness depends on the database, not on TypeScript branching: the ranges in the `updateMany` shifts, the `DEFERRABLE` unique constraint on `(taskListId, position)`, which is checked at commit, and the `Serializable` transaction. With a mocked Prisma client, a test could only check that the service calls Prisma with the arguments we wrote. It would not catch an off-by-one in a range or a unique-constraint violation in the middle of a shift, and those are the bugs most likely to happen here.
-
-The cases chosen are the ones most likely to break:
-
-- **Moving within one list, down and up**, including the edges (first → last, last → first) and neighbours (swapping adjacent tasks). The two directions use different ranges (`gt/lte` and `gte/lt`), so an off-by-one there is the most likely bug.
-- **Moving to the same position** does nothing and does not change other tasks.
-- **Moving to the end** (`position` = number of other tasks) is valid; **one past it** is rejected with `BAD_USER_INPUT` and the data is not changed.
-- **Moving to another list**: the gap in the source list is closed, the tasks in the target list from `position` onwards shift down, and moving into an **empty list** works.
-- **Unknown task or target list** → `NOT_FOUND`, nothing is changed.
-- **Concurrent moves in the same list**: every call either succeeds or fails with `CONFLICT` (a serialization failure the client can retry), and positions are never duplicated or skipped.
-
-After every case the test checks the main invariant with `expectDensePositions`: in each affected list, positions are exactly `0..n-1`.
-
 **Unit tests** cover logic that does not depend on SQL and is cheap to test in isolation:
 
 - the Zod input schemas (for example, a negative `position` or a non-UUID `id`);
-- `mapPrismaError`: `P2025` → `NOT_FOUND`, `P2002`/`P2034` → `CONFLICT`, unknown errors returned unchanged so Yoga masks them;
-- the early branches of `move` (task not found, position out of range), using a mocked Prisma client.
+- `mapPrismaError`: `P2025` → `NOT_FOUND`, `P2002`/`P2034` → `CONFLICT`, `P2003` → `BAD_USER_INPUT`, unknown errors returned unchanged so Yoga masks them;
+- the early branches of `move` (task not found, target list not found, position out of range, same position), using a mocked Prisma client;
+- `update` (`null` fields are left out, `completed: false` is kept) and `delete` (`NOT_FOUND`, `CONFLICT`, closing the gap).
 
-**One integration test through the GraphQL layer** sends moveTask through Yoga (in-process, no HTTP server) to check the wiring: invalid input comes back as BAD_USER_INPUT with the validation issues, and internal errors are masked.
-
-**Not tested on purpose:** simple CRUD that only passes data to Prisma (`createTaskList`, `updateTask`), and the generated Prisma/Pothos code.
+**Not tested on purpose:** simple CRUD that only passes data to Prisma (`createTaskList`), and the generated Prisma/Pothos code.
 
 > Note: `vitest.config.ts` removes Vite's `development` resolve condition. `graphql@17` ships a separate build under that condition, so without this change `src/` and `graphql-yoga` would load two copies of `GraphQLError`. Every `AppError` would then be masked as `INTERNAL_SERVER_ERROR`, but only in tests.
+
+## With more time
+
+- **Lock the list instead of failing.** At the start of add, move and delete, lock the list row (`SELECT … FROM "TaskList" WHERE id = $1 FOR UPDATE`). For a move between lists, lock both lists in a fixed order (for example by ID), so two opposite moves cannot deadlock. Concurrent writes to one list would then wait for each other instead of one of them failing with `CONFLICT`.
+- **Retry on the server.** Retry a transaction that failed with a serialization error (`P2034`) a few times (for example 3, with a short random delay) before returning `CONFLICT`, so clients rarely see it.
+- **Response caching with Redis and tags** for the read queries (`taskLists`, `tasks`, `task`), to cut the number of database reads. Each cached response is tagged with the lists and tasks it contains, and a mutation invalidates the tags of what it changes. The care point: `moveTask` and `deleteTask` also change the positions of _other_ tasks, so they must invalidate the tag of the whole list (both lists for a move between lists), not only the moved task. A possible tool is `@graphql-yoga/plugin-response-cache` with a Redis store, plus list-level invalidation on top.

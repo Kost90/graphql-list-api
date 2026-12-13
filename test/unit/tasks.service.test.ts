@@ -1,0 +1,102 @@
+import { beforeEach, describe, expect, it } from "vitest";
+import { ConflictError, NotFoundError } from "../../src/errors.js";
+import { TasksService } from "../../src/services/tasks/tasks.service.js";
+import { LIST_A, makeTask, prismaError, TASK_ID } from "../helpers/fixtures.js";
+import { createPrismaMock, type PrismaMock } from "../helpers/prisma-mock.js";
+
+describe("TasksService", () => {
+  let prisma: PrismaMock;
+  let service: TasksService;
+
+  beforeEach(() => {
+    prisma = createPrismaMock();
+    service = new TasksService(prisma);
+  });
+
+  describe("getById", () => {
+    it("rejects with NOT_FOUND when the task does not exist", async () => {
+      prisma.task.findUnique.mockResolvedValue(null);
+
+      await expect(service.getById(TASK_ID)).rejects.toMatchObject({
+        code: "NOT_FOUND",
+        extensions: { entity: "Task", id: TASK_ID },
+      });
+    });
+  });
+
+  describe("update", () => {
+    it("rejects with NOT_FOUND when Prisma reports P2025", async () => {
+      prisma.task.update.mockRejectedValue(prismaError("P2025"));
+
+      const result = service.update({ id: TASK_ID, title: "New" });
+
+      await expect(result).rejects.toBeInstanceOf(NotFoundError);
+      await expect(result).rejects.toMatchObject({
+        code: "NOT_FOUND",
+        extensions: { entity: "Task", id: TASK_ID },
+      });
+    });
+
+    it("leaves fields that are null out of the update", async () => {
+      prisma.task.update.mockResolvedValue(makeTask({ title: "New" }));
+
+      await service.update({ id: TASK_ID, title: "New", completed: null });
+
+      expect(prisma.task.update).toHaveBeenCalledWith({
+        where: { id: TASK_ID },
+        data: { title: "New", completed: undefined },
+      });
+    });
+
+    it("passes completed: false through instead of dropping it", async () => {
+      prisma.task.update.mockResolvedValue(makeTask({ completed: false }));
+
+      await service.update({ id: TASK_ID, completed: false });
+
+      expect(prisma.task.update).toHaveBeenCalledWith({
+        where: { id: TASK_ID },
+        data: { title: undefined, completed: false },
+      });
+    });
+  });
+
+  describe("delete", () => {
+    it("rejects with NOT_FOUND and does not shift positions when the task does not exist", async () => {
+      prisma.task.delete.mockRejectedValue(prismaError("P2025"));
+
+      const result = service.delete(TASK_ID);
+
+      await expect(result).rejects.toMatchObject({
+        code: "NOT_FOUND",
+        extensions: { entity: "Task", id: TASK_ID },
+      });
+      expect(prisma.task.updateMany).not.toHaveBeenCalled();
+    });
+
+    it("rejects with CONFLICT when the transaction hits a write conflict (P2034)", async () => {
+      prisma.$transaction.mockRejectedValue(prismaError("P2034"));
+
+      const result = service.delete(TASK_ID);
+
+      await expect(result).rejects.toBeInstanceOf(ConflictError);
+      await expect(result).rejects.toMatchObject({
+        message: "Task was modified concurrently, please retry",
+      });
+    });
+
+    it("closes the gap after the deleted position and returns the id", async () => {
+      prisma.task.delete.mockResolvedValue(makeTask({ taskListId: LIST_A, position: 2 }));
+
+      const result = await service.delete(TASK_ID);
+
+      expect(result).toBe(TASK_ID);
+      expect(prisma.task.updateMany).toHaveBeenCalledWith({
+        where: { taskListId: LIST_A, position: { gt: 2 } },
+        data: { position: { decrement: 1 } },
+      });
+      expect(prisma.$transaction).toHaveBeenCalledWith(expect.any(Function), {
+        isolationLevel: "Serializable",
+      });
+    });
+  });
+});
