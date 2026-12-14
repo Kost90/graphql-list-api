@@ -1,10 +1,75 @@
 import { describe, expect, it } from "vitest";
+import type * as z from "zod";
 import {
+  addTaskInputSchema,
+  addTaskListInputSchema,
+  deleteTaskInputSchema,
+  deleteTaskListInputSchema,
   moveTaskInputSchema,
   titleSchema,
   updateTaskInputSchema,
 } from "../../src/schema/validations.js";
-import { LIST_B, TASK_ID } from "../helpers/fixtures.js";
+import { LIST_A, LIST_B, TASK_ID } from "../helpers/fixtures.js";
+
+const inputSchemas: [string, z.ZodType, Record<string, unknown>][] = [
+  ["addTaskListInputSchema", addTaskListInputSchema, { title: "List" }],
+  ["deleteTaskListInputSchema", deleteTaskListInputSchema, { id: LIST_A }],
+  ["addTaskInputSchema", addTaskInputSchema, { taskListId: LIST_A, title: "Task" }],
+  ["updateTaskInputSchema", updateTaskInputSchema, { id: TASK_ID, completed: true }],
+  ["moveTaskInputSchema", moveTaskInputSchema, { id: TASK_ID, position: 0 }],
+  ["deleteTaskInputSchema", deleteTaskInputSchema, { id: TASK_ID }],
+];
+
+describe("input schemas", () => {
+  it.each(inputSchemas)("%s accepts a valid input", (_name, schema, valid) => {
+    expect(schema.safeParse(valid).success).toBe(true);
+  });
+
+  it.each(inputSchemas)("%s rejects an unknown key", (_name, schema, valid) => {
+    const result = schema.safeParse({ ...valid, extra: 1 });
+
+    expect(result.success).toBe(false);
+    expect(result.error?.issues.map((issue) => issue.code)).toContain("unrecognized_keys");
+  });
+});
+
+describe("addTaskListInputSchema", () => {
+  it("trims the title", () => {
+    expect(addTaskListInputSchema.parse({ title: "  List  " })).toEqual({ title: "List" });
+  });
+
+  it("rejects a whitespace-only title", () => {
+    const result = addTaskListInputSchema.safeParse({ title: "   " });
+
+    expect(result.error?.issues.map((issue) => issue.path)).toEqual([["title"]]);
+  });
+});
+
+describe("addTaskInputSchema", () => {
+  it("trims the title", () => {
+    expect(addTaskInputSchema.parse({ taskListId: LIST_A, title: "  Task  " })).toEqual({
+      taskListId: LIST_A,
+      title: "Task",
+    });
+  });
+
+  it("reports every invalid field at once", () => {
+    const result = addTaskInputSchema.safeParse({ taskListId: "x", title: "" });
+
+    expect(result.error?.issues.map((issue) => issue.path)).toEqual([["taskListId"], ["title"]]);
+  });
+});
+
+describe.each([
+  ["deleteTaskListInputSchema", deleteTaskListInputSchema],
+  ["deleteTaskInputSchema", deleteTaskInputSchema],
+])("%s", (_name, schema) => {
+  it("rejects a non-UUID id", () => {
+    const result = schema.safeParse({ id: "123" });
+
+    expect(result.error?.issues.map((issue) => issue.path)).toEqual([["id"]]);
+  });
+});
 
 describe("titleSchema", () => {
   it("trims surrounding whitespace", () => {

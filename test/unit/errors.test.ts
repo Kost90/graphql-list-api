@@ -10,8 +10,61 @@ import {
   ConflictError,
   mapPrismaError,
   NotFoundError,
+  toInputIssues,
 } from "../../src/errors.js";
+import { addTaskInputSchema } from "../../src/schema/validations.js";
 import { prismaError, TASK_ID } from "../helpers/fixtures.js";
+
+describe("toInputIssues", () => {
+  it("keeps only path, code and message of Zod issues", () => {
+    const zodIssues = addTaskInputSchema.safeParse({ taskListId: "x", title: "" }).error?.issues;
+
+    expect(toInputIssues(zodIssues ?? [])).toEqual([
+      { path: ["taskListId"], code: "invalid_format", message: "Invalid UUID" },
+      { path: ["title"], code: "too_small", message: expect.any(String) },
+    ]);
+  });
+
+  it("turns { key } path segments and symbols into plain keys", () => {
+    const sym = Symbol("field");
+
+    const [issue] = toInputIssues([{ message: "bad", path: ["input", { key: 0 }, sym] }]);
+
+    expect(issue?.path).toEqual(["input", 0, "Symbol(field)"]);
+  });
+
+  it('uses an empty path and "invalid" when the issue has no path or code', () => {
+    expect(toInputIssues([{ message: "bad" }])).toEqual([
+      { path: [], code: "invalid", message: "bad" },
+    ]);
+  });
+});
+
+describe("BadUserInputError.fromIssues", () => {
+  const issues = [{ path: ["input", "title"], code: "too_small", message: "Too short" }];
+
+  it("puts the issues into extensions with the BAD_USER_INPUT code", () => {
+    const error = BadUserInputError.fromIssues(issues);
+
+    expect(error).toBeInstanceOf(BadUserInputError);
+    expect(error).toMatchObject({
+      message: "Invalid input",
+      code: "BAD_USER_INPUT",
+      extensions: { code: "BAD_USER_INPUT", statusCode: 400, issues },
+    });
+  });
+
+  it("keeps a custom message and extra details next to the issues", () => {
+    const error = BadUserInputError.fromIssues(issues, "Title is invalid", {
+      details: { hint: "x" },
+    });
+
+    expect(error).toMatchObject({
+      message: "Title is invalid",
+      extensions: { hint: "x", issues },
+    });
+  });
+});
 
 describe("mapPrismaError", () => {
   it("maps P2025 (record not found) to NOT_FOUND with entity and id", () => {

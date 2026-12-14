@@ -152,10 +152,47 @@ Every task has an integer `position`, and in each list positions are exactly `0.
 
 `deleteTaskList` deletes the list and all its tasks (`onDelete: Cascade`, done by PostgreSQL in the same statement) and returns the ID of the deleted list. An unknown ID gives `NOT_FOUND`. A task cannot exist without a list (`taskListId` is required), and the alternatives (refusing to delete a non-empty list, or moving its tasks to another list) need extra API that the assignment does not ask for.
 
+### Input validation
+
+Every mutation takes a single `input` argument of an input type, and every input type has exactly one Zod schema in `src/schema/validations.ts`, attached on the type itself:
+
+```ts
+const AddTaskInput = builder.inputType("AddTaskInput", {
+  validate: addTaskInputSchema, 
+  fields: (t) => ({ ... }),     
+});
+```
+
+- **One place per input.** Field rules (`idSchema`, `titleSchema`, `positionSchema`) and cross-field rules (`updateTask` needs `title` or `completed`) live in one schema, so the whole contract of an input can be read and unit-tested in one place.
+- **On the type, not on the argument.** `@pothos/plugin-validation` runs a type-level schema wherever the type is used, so a new mutation that reuses an input type cannot skip validation.
+- **`z.strictObject`.** The plugin passes the schema's output to the resolver, and `z.object` silently drops unknown keys. A field added to the GraphQL input but forgotten in the schema would just disappear; with `strictObject` the request fails with `unrecognized_keys`.
+- **Transforms reach the resolver**, so titles are already trimmed when they get to the service.
+- **Services take the schema types** (`z.output<...>`, e.g. `AddTaskInput`) instead of hand-written ones.
+
+Exception: query arguments without an input type (`task(id)`, `tasks(taskListId)`) keep `validate: idSchema` on the argument. An object schema on the whole `tasks` field would strip the connection arguments (`first`, `after`, ...).
+
+Limitation: `validate` on an input type does not change the TypeScript type of `args.input`, so removing it still type-checks. Only tests catch that.
+
+A failed validation (`addTask` with a bad list ID and an empty title, shortened):
+
+```json
+{
+  "message": "Invalid input",
+  "extensions": {
+    "code": "BAD_USER_INPUT",
+    "statusCode": 400,
+    "issues": [
+      { "path": ["input", "taskListId"], "code": "invalid_format", "message": "Invalid UUID" },
+      { "path": ["input", "title"], "code": "too_small", "message": "Too small: expected string to have >=1 characters" }
+    ]
+  }
+}
+```
+
 ### Error handling
 
 - `AppError` (in `src/errors.ts`) extends `GraphQLError` and puts a machine-readable `code` (`NOT_FOUND`, `BAD_USER_INPUT`, `CONFLICT`, `INTERNAL_SERVER_ERROR`) into `extensions`, next to the human-readable `message`. Subclasses: `NotFoundError`, `BadUserInputError`, `ConflictError`.
-- Zod validation failures (via `@pothos/plugin-validation`) become `BAD_USER_INPUT`, with the Zod issues in `extensions.issues`.
+- Zod validation failures (via `@pothos/plugin-validation`) become `BAD_USER_INPUT` with `extensions.issues: [{ path, code, message }]`. `toInputIssues` keeps only these three fields of each Zod issue, so internals like `pattern` or `origin` never reach the client. Checks that need the database (`position` out of range in `moveTask`, `P2003`) also return `BAD_USER_INPUT`, but without `issues`.
 - Services catch Prisma errors and map them with `mapPrismaError`: `P2025` → `NOT_FOUND`, `P2002` / `P2034` → `CONFLICT`, `P2003` → `BAD_USER_INPUT`. Any other error is passed on unchanged.
 - Yoga's `maskError` lets `AppError` through and masks every other error as "Unexpected error." (and logs it on the server), so Prisma errors never reach the client.
 - Thrown exceptions were chosen over typed results (e.g. Neverthrow): GraphQL already has a standard error channel, and resolvers stay simple.

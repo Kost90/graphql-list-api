@@ -3,7 +3,7 @@ import { createYoga, maskError } from "graphql-yoga";
 import { config } from "./config.js";
 import type { Context } from "./context.js";
 import { prisma } from "./db.js";
-import { AppError } from "./errors.js";
+import { AppError, mapPothosValidationError } from "./errors.js";
 import { schema } from "./schema/index.js";
 import { createServices } from "./services/index.js";
 
@@ -19,11 +19,12 @@ export const yoga = createYoga<Record<string, unknown>, Context>({
   landingPage: false,
   maskedErrors: {
     maskError(error, message, isDev) {
-      if (error instanceof AppError) return error;
-      if (error instanceof GraphQLError && error.originalError instanceof AppError) return error;
+      const mapped = error instanceof GraphQLError ? mapPothosValidationError(error) : error;
+      if (mapped instanceof AppError) return mapped;
+      if (mapped instanceof GraphQLError && mapped.cause instanceof AppError) return mapped;
 
-      const masked = maskError(error, message, isDev);
-      if (masked !== error) console.error("Unexpected error", error);
+      const masked = maskError(mapped, message, isDev);
+      if (masked !== mapped) console.error("Unexpected error", mapped);
       return masked;
     },
   },

@@ -1,4 +1,5 @@
-import { GraphQLError } from "graphql";
+import { PothosValidationError } from "@pothos/core";
+import { GraphQLError, locatedError } from "graphql";
 import { Prisma } from "./generated/prisma/client.js";
 
 export const ErrorCode = {
@@ -47,10 +48,55 @@ export class NotFoundError extends AppError {
   }
 }
 
+/**
+ * One problem with the client's input, as sent in `extensions.issues` of a BAD_USER_INPUT error.
+ * `path` starts at the GraphQL argument, e.g. ["input", "title"].
+ */
+export type InputIssue = {
+  path: (string | number)[];
+  code: string;
+  message: string;
+};
+
+/** The shape of a Standard Schema issue (what Zod and the Pothos validation plugin report). */
+type SchemaIssue = {
+  readonly message: string;
+  readonly path?: ReadonlyArray<PropertyKey | { readonly key: PropertyKey }> | undefined;
+};
+
 export class BadUserInputError extends AppError {
   constructor(message: string, options: AppErrorOptions = {}) {
     super(ErrorCode.BAD_USER_INPUT, message, options);
   }
+
+  /** BAD_USER_INPUT with `extensions.issues`: the one format for every input error. */
+  static fromIssues(
+    issues: InputIssue[],
+    message = "Invalid input",
+    options: AppErrorOptions = {},
+  ): BadUserInputError {
+    return new BadUserInputError(message, {
+      ...options,
+      details: { ...options.details, issues },
+    });
+  }
+}
+
+function toPathSegment(segment: PropertyKey | { readonly key: PropertyKey }): string | number {
+  const key = typeof segment === "object" ? segment.key : segment;
+  return typeof key === "symbol" ? String(key) : key;
+}
+
+/**
+ * Keep only path, code and message of schema issues. Zod adds internals (origin, format,
+ * pattern with the full regex, minimum, ...) that must not reach the client.
+ */
+export function toInputIssues(issues: readonly SchemaIssue[]): InputIssue[] {
+  return issues.map((issue) => ({
+    path: issue.path?.map(toPathSegment) ?? [],
+    code: "code" in issue && typeof issue.code === "string" ? issue.code : "invalid",
+    message: issue.message,
+  }));
 }
 
 export class ConflictError extends AppError {
@@ -97,4 +143,18 @@ export function mapPrismaError(
     default:
       return err;
   }
+}
+
+/**
+ * Pothos checks connection arguments itself (negative `first`/`last`, `before` with `after`,
+ * a malformed cursor) and throws PothosValidationError, which has no `code`. Re-wrap it as
+ * BAD_USER_INPUT, keeping the error's location and path. Other errors are returned unchanged.
+ */
+export function mapPothosValidationError(error: GraphQLError): GraphQLError {
+  if (!(error.cause instanceof PothosValidationError)) return error;
+  return locatedError(
+    new BadUserInputError(error.cause.message, { cause: error.cause }),
+    error.nodes,
+    error.path,
+  );
 }
