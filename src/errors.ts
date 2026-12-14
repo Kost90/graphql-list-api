@@ -1,4 +1,5 @@
 import { PothosValidationError } from "@pothos/core";
+import { isDriverAdapterError } from "@prisma/driver-adapter-utils";
 import { GraphQLError, locatedError } from "graphql";
 import { Prisma } from "./generated/prisma/client.js";
 
@@ -121,6 +122,11 @@ export function mapPrismaError(
   ctx: { entity: Prisma.ModelName; id?: string },
 ): unknown {
   if (err instanceof AppError) return err;
+  if (isDriverAdapterError(err) && err.cause.kind === "TransactionWriteConflict") {
+    return new ConflictError(`${ctx.entity} was modified concurrently, please retry`, {
+      cause: err,
+    });
+  }
   if (!(err instanceof Prisma.PrismaClientKnownRequestError)) return err;
 
   switch (err.code) {
