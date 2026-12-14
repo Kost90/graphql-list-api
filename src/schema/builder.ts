@@ -5,7 +5,7 @@ import ValidationPlugin from "@pothos/plugin-validation";
 import { DateTimeISOResolver } from "graphql-scalars";
 import { config } from "../config.js";
 import type { Context } from "../context.js";
-import { BadUserInputError } from "../errors.js";
+import { BadUserInputError, toInputIssues } from "../errors.js";
 import type PrismaTypes from "../generated/pothos-prisma-types.js";
 import { getDatamodel } from "../generated/pothos-prisma-types.js";
 
@@ -24,10 +24,7 @@ export const builder = new SchemaBuilder<{
   },
   relay: { nodeQueryOptions: false, nodesQueryOptions: false },
   validation: {
-    validationError: (failure) =>
-      new BadUserInputError("Invalid input", {
-        details: { issues: failure.issues },
-      }),
+    validationError: (failure) => BadUserInputError.fromIssues(toInputIssues(failure.issues)),
   },
 });
 

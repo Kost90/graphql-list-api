@@ -1,8 +1,8 @@
 import { mapPrismaError } from "../../errors.js";
 import type { Prisma, PrismaClient, TaskList } from "../../generated/prisma/client.js";
+import type { AddTaskListInput } from "../../schema/validations.js";
 
 type TaskListsQuery = Pick<Prisma.TaskListDefaultArgs, "select" | "include">;
-type CreateTaskListInput = { title: string };
 
 export class TaskListsService {
   private readonly _prisma: PrismaClient;
@@ -24,7 +24,7 @@ export class TaskListsService {
   }
 
   /** Create an empty task list. */
-  async create({ title }: CreateTaskListInput, query: TaskListsQuery = {}): Promise<TaskList> {
+  async create({ title }: AddTaskListInput, query: TaskListsQuery = {}): Promise<TaskList> {
     try {
       return await this._prisma.taskList.create({ ...query, data: { title } });
     } catch (error) {

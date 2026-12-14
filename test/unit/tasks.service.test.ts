@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { ConflictError, NotFoundError } from "../../src/errors.js";
 import { TasksService } from "../../src/services/tasks/tasks.service.js";
-import { LIST_A, makeTask, prismaError, TASK_ID } from "../helpers/fixtures.js";
+import { LIST_A, makeTask, makeTaskList, prismaError, TASK_ID } from "../helpers/fixtures.js";
 import { createPrismaMock, type PrismaMock } from "../helpers/prisma-mock.js";
 
 describe("TasksService", () => {
@@ -20,6 +20,34 @@ describe("TasksService", () => {
       await expect(service.getById(TASK_ID)).rejects.toMatchObject({
         code: "NOT_FOUND",
         extensions: { entity: "Task", id: TASK_ID },
+      });
+    });
+  });
+
+  describe("create", () => {
+    it("rejects with NOT_FOUND and writes nothing when the list does not exist", async () => {
+      prisma.taskList.findUnique.mockResolvedValue(null);
+
+      const result = service.create({ taskListId: LIST_A, title: "Task" });
+
+      await expect(result).rejects.toBeInstanceOf(NotFoundError);
+      await expect(result).rejects.toMatchObject({
+        code: "NOT_FOUND",
+        extensions: { entity: "TaskList", id: LIST_A },
+      });
+      expect(prisma.task.create).not.toHaveBeenCalled();
+    });
+
+    it("appends the task at the end of the list", async () => {
+      prisma.taskList.findUnique.mockResolvedValue(makeTaskList());
+      prisma.task.count.mockResolvedValue(3);
+      prisma.task.create.mockResolvedValue(makeTask({ position: 3 }));
+
+      await service.create({ taskListId: LIST_A, title: "Task" });
+
+      expect(prisma.task.count).toHaveBeenCalledWith({ where: { taskListId: LIST_A } });
+      expect(prisma.task.create).toHaveBeenCalledWith({
+        data: { taskListId: LIST_A, title: "Task", position: 3 },
       });
     });
   });

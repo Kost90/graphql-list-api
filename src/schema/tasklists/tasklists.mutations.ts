@@ -1,12 +1,12 @@
 import { builder } from "../builder.js";
-import { idSchema, titleSchema } from "../validations.js";
+import { addTaskListInputSchema, deleteTaskListInputSchema } from "../validations.js";
 
 const AddTaskListInput = builder.inputType("AddTaskListInput", {
   description: "Input for `addTaskList`.",
+  validate: addTaskListInputSchema,
   fields: (t) => ({
     title: t.string({
       required: true,
-      validate: titleSchema,
       description: "Title of the list (1–200 characters, trimmed).",
     }),
   }),
@@ -14,8 +14,12 @@ const AddTaskListInput = builder.inputType("AddTaskListInput", {
 
 const DeleteTaskListInput = builder.inputType("DeleteTaskListInput", {
   description: "Input for `deleteTaskList`.",
+  validate: deleteTaskListInputSchema,
   fields: (t) => ({
-    id: t.id({ required: true, validate: idSchema, description: "ID of the list to delete." }),
+    id: t.id({
+      required: true,
+      description: "ID (UUID) of the list to delete.",
+    }),
   }),
 });
 

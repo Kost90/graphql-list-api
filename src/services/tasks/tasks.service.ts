@@ -1,5 +1,6 @@
 import { BadUserInputError, mapPrismaError, NotFoundError } from "../../errors.js";
 import type { Prisma, PrismaClient, Task } from "../../generated/prisma/client.js";
+import type { AddTaskInput, MoveTaskInput, UpdateTaskInput } from "../../schema/validations.js";
 
 type TaskQuery = Pick<Prisma.TaskFindManyArgs, "include" | "select">;
 type TaskPageQuery = Pick<
@@ -7,26 +8,10 @@ type TaskPageQuery = Pick<
   "include" | "select" | "take" | "skip" | "cursor"
 >;
 
+// Query arguments types.
 type ListByTaskListInput = {
   taskListId: string;
   completed?: boolean | null;
-};
-
-type CreateTaskInput = {
-  taskListId: string;
-  title: string;
-};
-
-type UpdateTaskInput = {
-  id: string;
-  title?: string | null;
-  completed?: boolean | null;
-};
-
-type MoveTaskInput = {
-  id: string;
-  taskListId?: string | null;
-  position: number;
 };
 
 const DEFER_POSITION_UNIQUE_SQL = `SET CONSTRAINTS "Task_taskListId_position_key" DEFERRED`;
@@ -70,10 +55,16 @@ export class TasksService {
   }
 
   /** Append a task to the end of a list. */
-  async create({ taskListId, title }: CreateTaskInput, query: TaskQuery = {}): Promise<Task> {
+  async create({ taskListId, title }: AddTaskInput, query: TaskQuery = {}): Promise<Task> {
     try {
       return await this._prisma.$transaction(
         async (tx) => {
+          const list = await tx.taskList.findUnique({
+            where: { id: taskListId },
+            select: { id: true },
+          });
+          if (!list) throw new NotFoundError("TaskList", taskListId);
+
           const position = await tx.task.count({ where: { taskListId } });
           return tx.task.create({
             ...query,
@@ -159,7 +150,7 @@ export class TasksService {
             where: { taskListId: targetListId, id: { not: id } },
           });
           if (position > maxPosition) {
-            throw new BadUserInputError(`position must be between 0 and ${maxPosition}`, {
+            throw new BadUserInputError(`Position must be between 0 and ${maxPosition}`, {
               details: { position, maxPosition },
             });
           }
