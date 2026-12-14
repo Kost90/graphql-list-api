@@ -26,7 +26,7 @@ export class TasksService {
   /** Return a page of tasks of a list, ordered by position. */
   async listByTaskList(input: ListByTaskListInput, query: TaskPageQuery = {}): Promise<Task[]> {
     try {
-      return await this._prisma.task.findMany({
+      const tasks = await this._prisma.task.findMany({
         ...query,
         where: {
           taskListId: input.taskListId,
@@ -34,6 +34,16 @@ export class TasksService {
         },
         orderBy: { position: "asc" },
       });
+
+      if (tasks.length === 0) {
+        const list = await this._prisma.taskList.findUnique({
+          where: { id: input.taskListId },
+          select: { id: true },
+        });
+        if (!list) throw new NotFoundError("TaskList", input.taskListId);
+      }
+
+      return tasks;
     } catch (error) {
       throw mapPrismaError(error, { entity: "TaskList", id: input.taskListId });
     }

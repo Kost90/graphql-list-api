@@ -24,6 +24,34 @@ describe("TasksService", () => {
     });
   });
 
+  describe("listByTaskList", () => {
+    it("does not look the list up when the page has tasks", async () => {
+      prisma.task.findMany.mockResolvedValue([makeTask()]);
+
+      await expect(service.listByTaskList({ taskListId: LIST_A })).resolves.toHaveLength(1);
+      expect(prisma.taskList.findUnique).not.toHaveBeenCalled();
+    });
+
+    it("rejects with NOT_FOUND when the page is empty and the list does not exist", async () => {
+      prisma.task.findMany.mockResolvedValue([]);
+      prisma.taskList.findUnique.mockResolvedValue(null);
+
+      await expect(service.listByTaskList({ taskListId: LIST_A })).rejects.toMatchObject({
+        code: "NOT_FOUND",
+        extensions: { entity: "TaskList", id: LIST_A },
+      });
+    });
+
+    it("returns an empty page when the list exists but has no matching tasks", async () => {
+      prisma.task.findMany.mockResolvedValue([]);
+      prisma.taskList.findUnique.mockResolvedValue(makeTaskList());
+
+      await expect(
+        service.listByTaskList({ taskListId: LIST_A, completed: true }),
+      ).resolves.toEqual([]);
+    });
+  });
+
   describe("create", () => {
     it("rejects with NOT_FOUND and writes nothing when the list does not exist", async () => {
       prisma.taskList.findUnique.mockResolvedValue(null);
