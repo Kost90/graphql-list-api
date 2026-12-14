@@ -1,5 +1,5 @@
 import { builder } from "../builder.js";
-import { idSchema } from "../validations.js";
+import { completedSchema, idSchema } from "../validations.js";
 
 builder.queryField("tasks", (t) =>
   t.prismaConnection({
@@ -14,6 +14,7 @@ builder.queryField("tasks", (t) =>
         description: "ID of the list to read tasks from.",
       }),
       completed: t.arg.boolean({
+        validate: completedSchema,
         description:
           "If set, return only completed (true) or only open (false) tasks. Positions are not renumbered by the filter.",
       }),
