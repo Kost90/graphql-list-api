@@ -24,24 +24,27 @@ A GraphQL API for managing a tasks list, built with **GraphQL Yoga**, **Pothos**
 ## Getting started
 
 ```bash
-# 1. Make sure Node is 24 or newer (skip if `node -v` already shows v24+)
+# 1. Switch to the repo folder
+cd tasks-list-api
+
+# 2. Make sure Node is 24 or newer (skip if `node -v` already shows v24+)
 nvm install   # with nvm: reads .nvmrc, installs Node 24 if missing and switches to it
 nvm use
 
-# 2. Install dependencies
+# 3. Install dependencies
 npm install
 
-# 3. Create your local env file and adjust values if needed
+# 4. Create your local env file and adjust values if needed
 cp .env.example .env
 
-# 4. Start PostgreSQL
+# 5. Start PostgreSQL
 npm run docker:up
 
-# 5. Apply the existing migrations and generate the Prisma client
+# 6. Apply the existing migrations and generate the Prisma client
 npm run db:deploy
 npm run prisma:generate
 
-# 6. Start the dev server (watch mode)
+# 7. Start the dev server (watch mode)
 npm run dev
 ```
 
