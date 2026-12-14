@@ -17,14 +17,15 @@ A GraphQL API for managing a tasks list, built with **GraphQL Yoga**, **Pothos**
 
 ## Prerequisites
 
-- Node.js **24 or newer** (`nvm use` picks up the version from `.nvmrc`)
+- Node.js **24 or newer**. With nvm, `nvm install` picks up the version from `.nvmrc`; any Node ≥ 24 works.
 - npm
 - Docker + Docker Compose (for the local database)
 
 ## Getting started
 
 ```bash
-# 1. Use the project Node version
+# 1. Make sure Node is 24 or newer (skip if `node -v` already shows v24+)
+nvm install   # with nvm: reads .nvmrc, installs Node 24 if missing and switches to it
 nvm use
 
 # 2. Install dependencies
