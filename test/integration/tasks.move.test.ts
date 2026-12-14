@@ -1,4 +1,4 @@
-import { randomUUID } from "crypto";
+import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { expectDensePositions, listTitles, seedTaskList } from "../helpers/db.js";
 import { executeOperation, outcome } from "../helpers/graphql.js";
