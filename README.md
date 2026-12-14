@@ -282,3 +282,28 @@ The helpers live in `test/helpers/`:
 - **Retry on the server.** Retry a transaction that failed with a serialization error (`P2034` or the adapter's `TransactionWriteConflict`) a few times (for example 3, with a short random delay) before returning `CONFLICT`, so clients rarely see it.
 - **More `moveTask` integration cases**: an out-of-range position (order unchanged), an unknown target list, a move to the end of another list and into an empty list.
 - **Response caching with Redis and tags** for the read queries (`taskLists`, `tasks`, `task`), to cut the number of database reads. Each cached response is tagged with the lists and tasks it contains, and a mutation invalidates the tags of what it changes. The care point: `moveTask` and `deleteTask` also change the positions of _other_ tasks, so they must invalidate the tag of the whole list (both lists for a move between lists), not only the moved task. A possible tool is `@graphql-yoga/plugin-response-cache` with a Redis store, plus list-level invalidation on top.
+
+## AI usage
+
+**Tool:** Claude Code only (an agent in the terminal/IDE), always in plan mode: the agent first wrote a plan, I read and approved or corrected it, and only then it made changes. No autocomplete tools.
+
+**How I used it.** I had little experience building GraphQL APIs, so I used the agent mainly for research and explanations (GraphQL Yoga, Pothos and its Prisma plugin, Prisma 7 with the pg adapter, cursor pagination), for project setup, and for writing this README under my direction. The design decisions and the core logic are mine.
+
+| Part                                                                                                                   | Who wrote it                                                                                                                                       |
+| ---------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Data model and relations (`prisma/schema.prisma`), business logic (`src/services/`)                                    | Mostly by hand                                                                                                                                     |
+| GraphQL schema with Pothos (`src/schema/`), Zod schemas (`src/schema/validations.ts`), error mapping (`src/errors.ts`) | Mostly by hand, after research with the agent                                                                                                      |
+| Configs: TypeScript, Vitest projects, Biome, lefthook, Docker Compose, Prisma config                                   | Mostly AI                                                                                                                                          |
+| Test infrastructure (`test/global-setup.ts`, `test/helpers/`, `test/setup/`)                                           | Mostly AI                                                                                                                                          |
+| Tests                                                                                                                  | Mix: I wrote the first tests and validations myself, then asked the agent to write the rest following my examples                                  |
+| README                                                                                                                 | Mix: I decided what goes into each section and told the agent what to write; the agent wrote the text, I checked it against the code and edited it |
+
+**How I checked the AI-generated parts.**
+
+- Every change started as a plan in plan mode, which I reviewed before anything was written, and corrected where I had a different view. I proposed the project structure and chose classes for the services; in tests I set conventions such as keeping GraphQL queries in constants, and the agent followed them. Some proposals I rejected (for example, a temporary debugging file).
+- I read the diffs and asked the agent to explain the parts I did not understand before keeping them.
+- After changes I had the agent start a separate review subagent and went through its findings (for example, a missing test for the "move up" branch, which I then wrote).
+- `npm run typecheck`, `npm run check` and `npm test` after every change.
+- The integration tests are the main check of the AI-written tests' value: the concurrency test found a real bug that the mocked unit tests had missed (a pg adapter error that reached clients as `INTERNAL_SERVER_ERROR` instead of `CONFLICT`). The agent diagnosed it; I wrote the fix in `mapPrismaError`.
+
+**Agent instructions:** [CLAUDE.md](CLAUDE.md) (kept in the repo). It sets the agent's role (a pair-programming assistant that explains and reviews, and does not write `src/services/` or `src/schema/` unless asked), pins the stack versions, and lists the rules: no `any` or type casts, errors as `AppError` with a code, ask before running migrations, never commit.
