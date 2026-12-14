@@ -93,6 +93,7 @@ npm run dev
 │   └── generated/         # Generated Prisma client (git-ignored)
 ├── test/
 │   ├── unit/              # Unit tests (mocked Prisma, no database)
+│   ├── integration/       # Integration tests (real Yoga + PostgreSQL)
 │   ├── helpers/           # Seeding, assertions, GraphQL client, Prisma mock
 │   ├── setup/             # Per-file setup (clean tables before each test)
 │   └── global-setup.ts    # Creates and migrates the test database
@@ -146,7 +147,7 @@ Every task has an integer `position`, and in each list positions are exactly `0.
 - fractional indexing / LexoRank: one row per move, but the keys grow and need rebalancing, and `position` is no longer an index;
 - a linked list (`prevId`): cheap moves, but reading in order needs a recursive query.
 
-**Two moves on the same list at once.** Add, move and delete run in a `Serializable` transaction. PostgreSQL commits one of them and aborts the other with a serialization failure; `mapPrismaError` turns it (`P2034`, or `P2002` from the deferred unique check) into `CONFLICT` (for `P2034` the message is "was modified concurrently, please retry", for `P2002` "violates a unique constraint"). The losing transaction is rolled back completely, so the order is never left half-changed. The server does not retry; the client does.
+**Two moves on the same list at once.** Add, move and delete run in a `Serializable` transaction. When two of them overlap, PostgreSQL commits one and aborts the other with a serialization failure (`40001`) or a deadlock (`40P01`). Prisma reports this as `P2034`, or, inside an interactive transaction with the pg driver adapter, as a raw `DriverAdapterError` with `kind: "TransactionWriteConflict"`; `mapPrismaError` turns both into `CONFLICT` ("was modified concurrently, please retry"). The losing transaction is rolled back completely, so the order is never left half-changed. The server does not retry; the client does. This is covered by integration tests that run moves and adds on one list in parallel.
 
 ### Deleting a list
 
@@ -171,7 +172,7 @@ const AddTaskInput = builder.inputType("AddTaskInput", {
 
 Exception: query arguments without an input type (`task(id)`, `tasks(taskListId)`) keep `validate: idSchema` on the argument. An object schema on the whole `tasks` field would strip the connection arguments (`first`, `after`, ...).
 
-Limitation: `validate` on an input type does not change the TypeScript type of `args.input`, so removing it still type-checks. Only tests catch that.
+Limitation: `validate` on an input type does not change the TypeScript type of `args.input`, so removing it still type-checks. The integration test `validation.test.ts` has one invalid-input row per operation, so a missing `validate` fails it.
 
 A failed validation (`addTask` with a bad list ID and an empty title, shortened):
 
@@ -183,7 +184,11 @@ A failed validation (`addTask` with a bad list ID and an empty title, shortened)
     "statusCode": 400,
     "issues": [
       { "path": ["input", "taskListId"], "code": "invalid_format", "message": "Invalid UUID" },
-      { "path": ["input", "title"], "code": "too_small", "message": "Too small: expected string to have >=1 characters" }
+      {
+        "path": ["input", "title"],
+        "code": "too_small",
+        "message": "Too small: expected string to have >=1 characters"
+      }
     ]
   }
 }
@@ -193,7 +198,7 @@ A failed validation (`addTask` with a bad list ID and an empty title, shortened)
 
 - `AppError` (in `src/errors.ts`) extends `GraphQLError` and puts a machine-readable `code` (`NOT_FOUND`, `BAD_USER_INPUT`, `CONFLICT`, `INTERNAL_SERVER_ERROR`) into `extensions`, next to the human-readable `message`. Subclasses: `NotFoundError`, `BadUserInputError`, `ConflictError`.
 - Zod validation failures (via `@pothos/plugin-validation`) become `BAD_USER_INPUT` with `extensions.issues: [{ path, code, message }]`. `toInputIssues` keeps only these three fields of each Zod issue, so internals like `pattern` or `origin` never reach the client. Checks that need the database (`position` out of range in `moveTask`, `P2003`) also return `BAD_USER_INPUT`, but without `issues`.
-- Services catch Prisma errors and map them with `mapPrismaError`: `P2025` → `NOT_FOUND`, `P2002` / `P2034` → `CONFLICT`, `P2003` → `BAD_USER_INPUT`. Any other error is passed on unchanged.
+- Services catch Prisma errors and map them with `mapPrismaError`: `P2025` → `NOT_FOUND`, `P2002` / `P2034` → `CONFLICT`, `P2003` → `BAD_USER_INPUT`. A `DriverAdapterError` with `kind: "TransactionWriteConflict"` (how the pg adapter can report a serialization failure inside an interactive transaction) also becomes `CONFLICT`. Any other error is passed on unchanged.
 - Yoga's `maskError` lets `AppError` through and masks every other error as "Unexpected error." (and logs it on the server), so Prisma errors never reach the client.
 - Thrown exceptions were chosen over typed results (e.g. Neverthrow): GraphQL already has a standard error channel, and resolvers stay simple.
 
@@ -243,15 +248,24 @@ The helpers live in `test/helpers/`:
 | `listTitles(taskListId)`       | Titles of a list ordered by position, e.g. `["B", "A", "C"]`                             |
 | `expectDensePositions(listId)` | Assert positions are exactly `0..n-1`: no gaps and no duplicates                         |
 | `executeOperation({ query })`  | Run a GraphQL operation through the real Yoga instance (validation, error masking)       |
+| `outcome(result)`              | `"ok"`, or the `extensions.code` of the first error; for results not known in advance    |
 | `createPrismaMock()`           | Deep mock of `PrismaClient` for unit tests; `$transaction` runs its callback on the mock |
 | `makeTask()`, `makeTaskList()` | Full rows for mocked Prisma calls; pass only the fields the test cares about             |
 | `prismaError(code)`            | A `PrismaClientKnownRequestError` with the given code (`P2025`, `P2034`, ...)            |
 
 ### What is tested and why
 
-> Draft: update it to match the final tests.
+**Why two levels.** The correctness of ordering lives in SQL: the `updateMany` shifts, the deferred unique constraint and the `Serializable` transactions. A mocked Prisma client can only confirm _which calls were made_, not that the list ends up in the right order. So unit tests cover branching logic, and integration tests send real GraphQL requests through Yoga, Pothos and Zod to PostgreSQL, then check both the response and the rows in the database.
 
-**Unit tests** cover logic that does not depend on SQL and is cheap to test in isolation:
+**Integration tests** (`test/integration/`). Each test checks the response _and_ the database (`listTitles`, `expectDensePositions`):
+
+- **`moveTask`** (the required part): down and up within a list (the two shift branches), into another list (both lists must stay `0..n-1`), an unknown task → `NOT_FOUND`, and two moves on one list at the same time.
+- **Concurrency.** Requests run in parallel, so the final order is not fixed, and the tests check invariants instead: every request ends `ok` or `CONFLICT` (never a 500), at least one succeeds, positions stay dense, and no task is lost or duplicated. This test found a real bug: with the pg driver adapter a serialization failure arrived as a `DriverAdapterError`, not as `P2034`, and clients got `INTERNAL_SERVER_ERROR`. The unit test had missed it because the mock threw an ideal `P2034`.
+- **`addTask`**: appends to the end, also after a delete from the middle (the new position is `count(tasks)`, which is right only if delete closed the gap); an unknown list → `NOT_FOUND` and nothing is created; parallel adds keep positions dense.
+- **`deleteTask` / `deleteTaskList`**: the gap is closed; the cascade (done by PostgreSQL, not by the service) removes only the list's own tasks; unknown IDs → `NOT_FOUND` with no changes.
+- **Validation through the API**: one invalid input per operation returns `BAD_USER_INPUT` with `issues` that carry only `path`, `code` and `message`; all invalid fields are reported at once; an invalid request writes nothing; `first: -1` is rejected and `first: 1000` is clamped to 50.
+
+**Unit tests** (`test/unit/`, mocked Prisma) cover logic that does not depend on SQL and is cheap to test in isolation:
 
 - the Zod input schemas (for example, a negative `position` or a non-UUID `id`);
 - `mapPrismaError`: `P2025` → `NOT_FOUND`, `P2002`/`P2034` → `CONFLICT`, `P2003` → `BAD_USER_INPUT`, unknown errors returned unchanged so Yoga masks them;
@@ -265,5 +279,6 @@ The helpers live in `test/helpers/`:
 ## With more time
 
 - **Lock the list instead of failing.** At the start of add, move and delete, lock the list row (`SELECT … FROM "TaskList" WHERE id = $1 FOR UPDATE`). For a move between lists, lock both lists in a fixed order (for example by ID), so two opposite moves cannot deadlock. Concurrent writes to one list would then wait for each other instead of one of them failing with `CONFLICT`.
-- **Retry on the server.** Retry a transaction that failed with a serialization error (`P2034`) a few times (for example 3, with a short random delay) before returning `CONFLICT`, so clients rarely see it.
+- **Retry on the server.** Retry a transaction that failed with a serialization error (`P2034` or the adapter's `TransactionWriteConflict`) a few times (for example 3, with a short random delay) before returning `CONFLICT`, so clients rarely see it.
+- **More `moveTask` integration cases**: an out-of-range position (order unchanged), an unknown target list, a move to the end of another list and into an empty list.
 - **Response caching with Redis and tags** for the read queries (`taskLists`, `tasks`, `task`), to cut the number of database reads. Each cached response is tagged with the lists and tasks it contains, and a mutation invalidates the tags of what it changes. The care point: `moveTask` and `deleteTask` also change the positions of _other_ tasks, so they must invalidate the tag of the whole list (both lists for a move between lists), not only the moved task. A possible tool is `@graphql-yoga/plugin-response-cache` with a Redis store, plus list-level invalidation on top.

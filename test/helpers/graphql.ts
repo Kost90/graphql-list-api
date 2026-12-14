@@ -22,6 +22,17 @@ type Operation = {
 };
 
 /**
+ * "ok" for a response without errors, otherwise the `extensions.code` of its first error.
+ * Handy when the result of a request is not known in advance (e.g. concurrent requests).
+ */
+export function outcome(result: GraphQLResponse): string {
+  const error = result.errors?.[0];
+  if (error === undefined) return "ok";
+  const code = error.extensions?.code;
+  return typeof code === "string" ? code : `no code: ${error.message}`;
+}
+
+/**
  * Run a GraphQL operation through the real Yoga instance (schema, validation, error masking)
  * without starting an HTTP server.
  */
