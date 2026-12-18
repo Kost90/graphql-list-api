@@ -77,21 +77,15 @@ describe("addTask (integration)", () => {
     expect(await prisma.task.count()).toBe(0);
   });
 
-  it("keeps positions dense when several tasks are added to the same list at once", async () => {
+  it("adds every task when many are added to the same list at once", async () => {
     const list = await createTaskList();
-    const titles = ["T1", "T2", "T3", "T4", "T5"];
+    const titles = Array.from({ length: 10 }, (_, i) => `T${i}`);
 
     const results = await Promise.all(titles.map((title) => addTask(list.id, title)));
-    const outcomes = results.map(outcome);
 
-    for (const result of outcomes) {
-      expect(["ok", "CONFLICT"]).toContain(result);
-    }
-
-    expect(outcomes).toContain("ok");
-
-    const added = titles.filter((_, i) => outcomes[i] === "ok").sort();
-    expect((await listTitles(list.id)).sort()).toEqual(added);
+    // The list lock makes concurrent adds wait for each other: none of them fails with CONFLICT.
+    expect(results.map(outcome)).toEqual(titles.map(() => "ok"));
+    expect((await listTitles(list.id)).sort()).toEqual([...titles].sort());
     await expectDensePositions(list.id);
   });
 });

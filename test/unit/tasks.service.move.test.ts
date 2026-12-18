@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { BadUserInputError, NotFoundError } from "../../src/errors.js";
 import { TasksService } from "../../src/services/tasks/tasks.service.js";
-import { LIST_A, LIST_B, makeTask, makeTaskList, TASK_ID } from "../helpers/fixtures.js";
+import { LIST_A, LIST_B, makeTask, TASK_ID } from "../helpers/fixtures.js";
 import { createPrismaMock, type PrismaMock } from "../helpers/prisma-mock.js";
 
 describe("TasksService.move (early branches)", () => {
@@ -11,24 +11,51 @@ describe("TasksService.move (early branches)", () => {
   beforeEach(() => {
     prisma = createPrismaMock();
     service = new TasksService(prisma);
+    // By default every list the move asks to lock exists.
+    prisma.$queryRaw.mockResolvedValue([{ id: LIST_A }, { id: LIST_B }]);
   });
 
   /** A rejected move must not touch any positions. */
   function expectNoWrites(): void {
-    expect(prisma.$executeRawUnsafe).not.toHaveBeenCalled();
+    expect(prisma.$executeRaw).not.toHaveBeenCalled();
     expect(prisma.task.updateMany).not.toHaveBeenCalled();
     expect(prisma.task.update).not.toHaveBeenCalled();
   }
 
-  it("runs in a Serializable transaction", async () => {
+  it("locks the list and runs in a Read Committed transaction", async () => {
     prisma.task.findUnique.mockResolvedValue(makeTask({ position: 0 }));
     prisma.task.findUniqueOrThrow.mockResolvedValue(makeTask({ position: 0 }));
 
     await service.move({ id: TASK_ID, position: 0 });
 
+    expect(prisma.$queryRaw).toHaveBeenCalledOnce();
     expect(prisma.$transaction).toHaveBeenCalledWith(expect.any(Function), {
-      isolationLevel: "Serializable",
+      isolationLevel: "ReadCommitted",
     });
+  });
+
+  it("runs the transaction again when the task was moved to another list before the lock", async () => {
+    const inA = makeTask({ taskListId: LIST_A, position: 0 });
+    // First run: read in A, but after the lock the task is in B. Second run: in A both times.
+    prisma.task.findUnique
+      .mockResolvedValueOnce(inA)
+      .mockResolvedValueOnce(makeTask({ taskListId: LIST_B, position: 0 }))
+      .mockResolvedValue(inA);
+    prisma.task.findUniqueOrThrow.mockResolvedValue(inA);
+
+    await expect(service.move({ id: TASK_ID, position: 0 })).resolves.toBe(inA);
+    expect(prisma.$transaction).toHaveBeenCalledTimes(2);
+  });
+
+  it("rejects with NOT_FOUND when the task is deleted while waiting for the lock", async () => {
+    prisma.task.findUnique.mockResolvedValueOnce(makeTask({ position: 0 })).mockResolvedValue(null);
+
+    await expect(service.move({ id: TASK_ID, position: 0 })).rejects.toMatchObject({
+      code: "NOT_FOUND",
+      extensions: { entity: "Task", id: TASK_ID },
+    });
+    expect(prisma.$transaction).toHaveBeenCalledOnce();
+    expectNoWrites();
   });
 
   it("rejects with NOT_FOUND when the task does not exist", async () => {
@@ -46,7 +73,8 @@ describe("TasksService.move (early branches)", () => {
 
   it("rejects with NOT_FOUND when the target list does not exist", async () => {
     prisma.task.findUnique.mockResolvedValue(makeTask({ taskListId: LIST_A }));
-    prisma.taskList.findUnique.mockResolvedValue(null);
+    // The lock query finds only the source list.
+    prisma.$queryRaw.mockResolvedValue([{ id: LIST_A }]);
 
     const result = service.move({ id: TASK_ID, taskListId: LIST_B, position: 0 });
 
@@ -89,7 +117,6 @@ describe("TasksService.move (early branches)", () => {
 
   it("accepts position equal to the number of other tasks (move to the end)", async () => {
     prisma.task.findUnique.mockResolvedValue(makeTask({ taskListId: LIST_A, position: 0 }));
-    prisma.taskList.findUnique.mockResolvedValue(makeTaskList({ id: LIST_B }));
     prisma.task.count.mockResolvedValue(3);
     const moved = makeTask({ taskListId: LIST_B, position: 3 });
     prisma.task.update.mockResolvedValue(moved);
@@ -97,9 +124,8 @@ describe("TasksService.move (early branches)", () => {
     const result = await service.move({ id: TASK_ID, taskListId: LIST_B, position: 3 });
 
     expect(result).toBe(moved);
-    expect(prisma.$executeRawUnsafe).toHaveBeenCalledWith(
-      `SET CONSTRAINTS "Task_taskListId_position_key" DEFERRED`,
-    );
+    // A tagged template: Prisma gets the SQL parts as an array, with no constraint name in them.
+    expect(prisma.$executeRaw).toHaveBeenCalledWith(["SET CONSTRAINTS ALL DEFERRED"]);
     // Close the gap in the source list, then make room in the target list.
     expect(prisma.task.updateMany).toHaveBeenNthCalledWith(1, {
       where: { taskListId: LIST_A, position: { gt: 0 } },

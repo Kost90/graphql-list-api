@@ -3,13 +3,16 @@
  * No database and no mocks needed, so it is the cheapest place to pin down which Prisma
  * codes become which client-facing codes.
  */
+import { DriverAdapterError } from "@prisma/driver-adapter-utils";
 import { describe, expect, it } from "vitest";
 import {
   AppError,
   BadUserInputError,
   ConflictError,
+  isRetryableTransactionError,
   mapPrismaError,
   NotFoundError,
+  RetryTransactionError,
   toInputIssues,
 } from "../../src/errors.js";
 import { addTaskInputSchema } from "../../src/schema/validations.js";
@@ -132,5 +135,40 @@ describe("mapPrismaError", () => {
     expect(mapPrismaError(unknownPrisma, { entity: "Task" })).toBe(unknownPrisma);
     expect(mapPrismaError(plain, { entity: "Task" })).toBe(plain);
     expect(mapPrismaError(plain, { entity: "Task" })).not.toBeInstanceOf(AppError);
+  });
+
+  it.each([
+    [
+      "the pg adapter's TransactionWriteConflict",
+      new DriverAdapterError({ kind: "TransactionWriteConflict" }),
+    ],
+    ["a RetryTransactionError (retries ran out)", new RetryTransactionError("moved")],
+  ])("maps %s to CONFLICT", (_label, original) => {
+    const result = mapPrismaError(original, { entity: "Task", id: TASK_ID });
+
+    expect(result).toBeInstanceOf(ConflictError);
+    expect(result).toMatchObject({ code: "CONFLICT", cause: original });
+  });
+});
+
+describe("isRetryableTransactionError", () => {
+  it.each([
+    ["P2034", prismaError("P2034")],
+    [
+      "TransactionWriteConflict (40001 or the deadlock 40P01)",
+      new DriverAdapterError({ kind: "TransactionWriteConflict" }),
+    ],
+    ["RetryTransactionError", new RetryTransactionError("moved")],
+  ])("accepts %s", (_label, error) => {
+    expect(isRetryableTransactionError(error)).toBe(true);
+  });
+
+  it.each([
+    ["NOT_FOUND", new NotFoundError("Task", TASK_ID)],
+    ["P2002 (unique violation)", prismaError("P2002")],
+    ["P2025 (record not found)", prismaError("P2025")],
+    ["a plain Error", new Error("boom")],
+  ])("rejects %s", (_label, error) => {
+    expect(isRetryableTransactionError(error)).toBe(false);
   });
 });

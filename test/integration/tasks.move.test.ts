@@ -10,6 +10,30 @@ mutation MoveTask($input: MoveTaskInput!) {
   }
 `;
 
+const ADD_TASK = `
+  mutation AddTask($input: AddTaskInput!) {
+    addTask(input: $input) { id }
+  }
+`;
+
+const DELETE_TASK = `
+  mutation DeleteTask($input: DeleteTaskInput!) {
+    deleteTask(input: $input)
+  }
+`;
+
+function moveTask(input: { id: string | undefined; position: number; taskListId?: string }) {
+  return executeOperation({ query: MOVE_TASK, variables: { input } });
+}
+
+function addTask(taskListId: string, title: string) {
+  return executeOperation({ query: ADD_TASK, variables: { input: { taskListId, title } } });
+}
+
+function deleteTask(id: string | undefined) {
+  return executeOperation({ query: DELETE_TASK, variables: { input: { id } } });
+}
+
 describe("moveTask (integration)", () => {
   it("moves a task down within its list and shifts the tasks in between", async () => {
     const { list, tasks } = await seedTaskList(["A", "B", "C", "D"]);
@@ -96,7 +120,7 @@ describe("moveTask (integration)", () => {
     expect(result.errors?.[0]?.extensions?.code).toEqual("NOT_FOUND");
   });
 
-  it("keeps positions dense when two moves hit the same list at once", async () => {
+  it("applies every move when two moves hit the same list at once", async () => {
     const titles = ["A", "B", "C", "D", "E", "F"];
     const { list, tasks } = await seedTaskList(titles);
     const ids = tasks.map((task) => task.id);
@@ -104,25 +128,57 @@ describe("moveTask (integration)", () => {
 
     for (let round = 0; round < 10; round++) {
       const results = await Promise.all([
-        executeOperation({
-          query: MOVE_TASK,
-          variables: { input: { id: ids[round % 6], position: (round + 3) % 6 } },
-        }),
-        executeOperation({
-          query: MOVE_TASK,
-          variables: { input: { id: ids[(round + 1) % 6], position: round % 6 } },
-        }),
+        moveTask({ id: ids[round % 6], position: (round + 3) % 6 }),
+        moveTask({ id: ids[(round + 1) % 6], position: round % 6 }),
       ]);
       outcomes.push(...results.map(outcome));
 
       await expectDensePositions(list.id);
     }
 
-    for (const result of outcomes) {
-      expect(["ok", "CONFLICT"]).toContain(result);
-    }
-
-    expect(outcomes).toContain("ok");
+    // The list lock makes concurrent moves wait for each other: none of them fails with CONFLICT.
+    expect(outcomes).toEqual(outcomes.map(() => "ok"));
     expect((await listTitles(list.id)).sort()).toEqual(titles);
+  });
+
+  it("does not deadlock when tasks are moved between two lists in opposite directions", async () => {
+    const { list: listA, tasks: tasksA } = await seedTaskList(["A1", "A2", "A3", "A4"], "A");
+    const { list: listB, tasks: tasksB } = await seedTaskList(["B1", "B2", "B3", "B4"], "B");
+
+    // A→B and B→A at the same time: each locks both lists. Without a fixed lock order one
+    // would hold A and wait for B while the other holds B and waits for A.
+    const results = await Promise.all(
+      [0, 1, 2, 3].flatMap((i) => [
+        moveTask({ id: tasksA[i]?.id, taskListId: listB.id, position: 0 }),
+        moveTask({ id: tasksB[i]?.id, taskListId: listA.id, position: 0 }),
+      ]),
+    );
+
+    expect(results.map(outcome)).toEqual(results.map(() => "ok"));
+    expect((await listTitles(listA.id)).sort()).toEqual(["B1", "B2", "B3", "B4"]);
+    expect((await listTitles(listB.id)).sort()).toEqual(["A1", "A2", "A3", "A4"]);
+    await expectDensePositions(listA.id);
+    await expectDensePositions(listB.id);
+  });
+
+  it("keeps a list consistent when adds, moves and deletes hit it at once", async () => {
+    const { list, tasks } = await seedTaskList(["A", "B", "C", "D", "E", "F"]);
+
+    const results = await Promise.all([
+      moveTask({ id: tasks[0]?.id, position: 5 }),
+      deleteTask(tasks[2]?.id),
+      addTask(list.id, "G"),
+      moveTask({ id: tasks[5]?.id, position: 0 }),
+      deleteTask(tasks[3]?.id),
+      addTask(list.id, "H"),
+    ]);
+
+    // A move may target a position that a concurrent delete has just removed; that is the
+    // client's input being out of range now, not a server error.
+    for (const result of results) {
+      expect(["ok", "BAD_USER_INPUT"]).toContain(outcome(result));
+    }
+    expect((await listTitles(list.id)).sort()).toEqual(["A", "B", "E", "F", "G", "H"]);
+    await expectDensePositions(list.id);
   });
 });

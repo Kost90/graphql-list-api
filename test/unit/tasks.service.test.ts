@@ -54,7 +54,8 @@ describe("TasksService", () => {
 
   describe("create", () => {
     it("rejects with NOT_FOUND and writes nothing when the list does not exist", async () => {
-      prisma.taskList.findUnique.mockResolvedValue(null);
+      // The lock query returns the rows it locked: none, the list does not exist.
+      prisma.$queryRaw.mockResolvedValue([]);
 
       const result = service.create({ taskListId: LIST_A, title: "Task" });
 
@@ -66,17 +67,35 @@ describe("TasksService", () => {
       expect(prisma.task.create).not.toHaveBeenCalled();
     });
 
-    it("appends the task at the end of the list", async () => {
-      prisma.taskList.findUnique.mockResolvedValue(makeTaskList());
+    it("locks the list, then appends the task at the end of it", async () => {
+      prisma.$queryRaw.mockResolvedValue([{ id: LIST_A }]);
       prisma.task.count.mockResolvedValue(3);
       prisma.task.create.mockResolvedValue(makeTask({ position: 3 }));
 
       await service.create({ taskListId: LIST_A, title: "Task" });
 
+      expect(prisma.$queryRaw).toHaveBeenCalledOnce();
       expect(prisma.task.count).toHaveBeenCalledWith({ where: { taskListId: LIST_A } });
       expect(prisma.task.create).toHaveBeenCalledWith({
         data: { taskListId: LIST_A, title: "Task", position: 3 },
       });
+      expect(prisma.$transaction).toHaveBeenCalledWith(expect.any(Function), {
+        isolationLevel: "ReadCommitted",
+      });
+    });
+
+    it("runs the transaction again after a write conflict", async () => {
+      prisma.$queryRaw.mockResolvedValue([{ id: LIST_A }]);
+      prisma.task.count.mockResolvedValue(0);
+      prisma.task.create.mockResolvedValue(makeTask({ position: 0 }));
+      prisma.$transaction
+        .mockRejectedValueOnce(prismaError("P2034"))
+        .mockImplementation((fn) => fn(prisma));
+
+      await expect(service.create({ taskListId: LIST_A, title: "Task" })).resolves.toMatchObject({
+        position: 0,
+      });
+      expect(prisma.$transaction).toHaveBeenCalledTimes(2);
     });
   });
 
@@ -118,7 +137,7 @@ describe("TasksService", () => {
 
   describe("delete", () => {
     it("rejects with NOT_FOUND and does not shift positions when the task does not exist", async () => {
-      prisma.task.delete.mockRejectedValue(prismaError("P2025"));
+      prisma.task.findUnique.mockResolvedValue(null);
 
       const result = service.delete(TASK_ID);
 
@@ -126,10 +145,12 @@ describe("TasksService", () => {
         code: "NOT_FOUND",
         extensions: { entity: "Task", id: TASK_ID },
       });
+      expect(prisma.$queryRaw).not.toHaveBeenCalled();
+      expect(prisma.task.delete).not.toHaveBeenCalled();
       expect(prisma.task.updateMany).not.toHaveBeenCalled();
     });
 
-    it("rejects with CONFLICT when the transaction hits a write conflict (P2034)", async () => {
+    it("rejects with CONFLICT only after every retry hit a write conflict (P2034)", async () => {
       prisma.$transaction.mockRejectedValue(prismaError("P2034"));
 
       const result = service.delete(TASK_ID);
@@ -138,20 +159,27 @@ describe("TasksService", () => {
       await expect(result).rejects.toMatchObject({
         message: "Task was modified concurrently, please retry",
       });
+      expect(prisma.$transaction).toHaveBeenCalledTimes(3);
     });
 
-    it("closes the gap after the deleted position and returns the id", async () => {
-      prisma.task.delete.mockResolvedValue(makeTask({ taskListId: LIST_A, position: 2 }));
+    it("locks the list, closes the gap after the deleted position and returns the id", async () => {
+      prisma.task.findUnique.mockResolvedValue(makeTask({ taskListId: LIST_A, position: 2 }));
+      prisma.$queryRaw.mockResolvedValue([{ id: LIST_A }]);
 
       const result = await service.delete(TASK_ID);
 
       expect(result).toBe(TASK_ID);
+      expect(prisma.$queryRaw).toHaveBeenCalledOnce();
+      expect(prisma.task.delete).toHaveBeenCalledWith({
+        where: { id: TASK_ID },
+        select: { id: true },
+      });
       expect(prisma.task.updateMany).toHaveBeenCalledWith({
         where: { taskListId: LIST_A, position: { gt: 2 } },
         data: { position: { decrement: 1 } },
       });
       expect(prisma.$transaction).toHaveBeenCalledWith(expect.any(Function), {
-        isolationLevel: "Serializable",
+        isolationLevel: "ReadCommitted",
       });
     });
   });

@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { createRequire } from "node:module";
 import pg from "pg";
 import type { TestProject } from "vitest/node";
 
@@ -26,7 +27,11 @@ export default async function setup(project: TestProject): Promise<void> {
 
   await ensureDatabase(url, dbName);
 
-  execFileSync("npx", ["prisma", "migrate", "deploy"], {
+  // Run the Prisma CLI with the current Node instead of `npx`: on Windows npx is npx.cmd, which
+  // execFileSync cannot start without a shell (spawnSync npx ENOENT).
+  // The CLI entry point (the `prisma` bin), exported by the package as "./build/index.js".
+  const prismaCli = createRequire(import.meta.url).resolve("prisma/build/index.js");
+  execFileSync(process.execPath, [prismaCli, "migrate", "deploy"], {
     env: { ...process.env, DATABASE_URL: databaseUrl },
     stdio: "inherit",
   });
