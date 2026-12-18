@@ -7,16 +7,20 @@ import { executeOperation } from "../helpers/graphql.js";
 const TASK_LISTS_WITH_TASKS = `
   query TaskListsWithTasks($first: Int, $completed: Boolean) {
     taskLists {
-      title
-      tasks(first: $first, completed: $completed) {
-        edges {
-          node {
-            title
-            position
+      edges {
+        node {
+          title
+          tasks(first: $first, completed: $completed) {
+            edges {
+              node {
+                title
+                position
+              }
+            }
+            pageInfo {
+              hasNextPage
+            }
           }
-        }
-        pageInfo {
-          hasNextPage
         }
       }
     }
@@ -32,15 +36,21 @@ const MOVE_TASK = `
 `;
 
 const responseSchema = z.object({
-  taskLists: z.array(
-    z.object({
-      title: z.string(),
-      tasks: z.object({
-        edges: z.array(z.object({ node: z.object({ title: z.string(), position: z.number() }) })),
-        pageInfo: z.object({ hasNextPage: z.boolean() }),
+  taskLists: z.object({
+    edges: z.array(
+      z.object({
+        node: z.object({
+          title: z.string(),
+          tasks: z.object({
+            edges: z.array(
+              z.object({ node: z.object({ title: z.string(), position: z.number() }) }),
+            ),
+            pageInfo: z.object({ hasNextPage: z.boolean() }),
+          }),
+        }),
       }),
-    }),
-  ),
+    ),
+  }),
 });
 
 type ListView = { title: string; tasks: string[]; hasNextPage: boolean };
@@ -48,8 +58,8 @@ type ListView = { title: string; tasks: string[]; hasNextPage: boolean };
 async function readTaskLists(variables: { first?: number; completed?: boolean } = {}) {
   const result = await executeOperation({ query: TASK_LISTS_WITH_TASKS, variables });
   expect(result.errors).toBeUndefined();
-  return responseSchema.parse(result.data).taskLists.map(
-    (list): ListView => ({
+  return responseSchema.parse(result.data).taskLists.edges.map(
+    ({ node: list }): ListView => ({
       title: list.title,
       tasks: list.tasks.edges.map((edge) => edge.node.title),
       hasNextPage: list.tasks.pageInfo.hasNextPage,

@@ -1,10 +1,11 @@
-import { builder } from "../builder.js";
+import { builder, connectionComplexity } from "../builder.js";
 import { completedSchema, idSchema } from "../validations.js";
 
 builder.queryField("tasks", (t) =>
   t.prismaConnection({
     type: "Task",
     cursor: "id",
+    complexity: connectionComplexity,
     description:
       "Tasks of a list ordered by position, cursor-paginated. Can be filtered by completion status.",
     args: {

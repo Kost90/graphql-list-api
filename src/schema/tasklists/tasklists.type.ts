@@ -1,4 +1,4 @@
-import { builder } from "../builder.js";
+import { builder, connectionComplexity, DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE } from "../builder.js";
 
 builder.prismaObject("TaskList", {
   name: "TaskList",
@@ -9,8 +9,9 @@ builder.prismaObject("TaskList", {
     taskCount: t.relationCount("tasks", { description: "Number of tasks in the list." }),
     tasks: t.relatedConnection("tasks", {
       cursor: "id",
-      defaultSize: 20,
-      maxSize: 50,
+      defaultSize: DEFAULT_PAGE_SIZE,
+      maxSize: MAX_PAGE_SIZE,
+      complexity: connectionComplexity,
       description:
         "Tasks of the list ordered by position, cursor-paginated (default 20, max 50). Can be filtered by completion status.",
       args: {

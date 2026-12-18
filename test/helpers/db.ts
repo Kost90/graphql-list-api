@@ -7,7 +7,7 @@ export { prisma };
 
 /** Delete all rows. Called before each integration test. */
 export async function resetDatabase(): Promise<void> {
-  await prisma.$executeRawUnsafe(`TRUNCATE TABLE "Task", "TaskList" RESTART IDENTITY CASCADE`);
+  await prisma.$executeRaw`TRUNCATE TABLE "Task", "TaskList" RESTART IDENTITY CASCADE`;
 }
 
 /** Create an empty task list. */

@@ -106,6 +106,29 @@ export class ConflictError extends AppError {
   }
 }
 
+/**
+ * Thrown inside a transaction when the data it read before taking a lock has changed (a task
+ * was moved to another list meanwhile). It is not sent to clients: `withRetry` runs the
+ * transaction again, and if attempts run out `mapPrismaError` turns it into CONFLICT.
+ */
+export class RetryTransactionError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = new.target.name;
+  }
+}
+
+/**
+ * Whether a failed transaction can safely be run again from the start: a serialization failure
+ * or a deadlock (P2034, or the pg adapter's TransactionWriteConflict, which covers both 40001
+ * and 40P01), or a RetryTransactionError.
+ */
+export function isRetryableTransactionError(err: unknown): boolean {
+  if (err instanceof RetryTransactionError) return true;
+  if (isDriverAdapterError(err) && err.cause.kind === "TransactionWriteConflict") return true;
+  return isPrismaError(err, "P2034");
+}
+
 export function isPrismaError(
   err: unknown,
   code: string,
@@ -122,7 +145,10 @@ export function mapPrismaError(
   ctx: { entity: Prisma.ModelName; id?: string },
 ): unknown {
   if (err instanceof AppError) return err;
-  if (isDriverAdapterError(err) && err.cause.kind === "TransactionWriteConflict") {
+  if (
+    err instanceof RetryTransactionError ||
+    (isDriverAdapterError(err) && err.cause.kind === "TransactionWriteConflict")
+  ) {
     return new ConflictError(`${ctx.entity} was modified concurrently, please retry`, {
       cause: err,
     });
