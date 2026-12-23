@@ -27,3 +27,5 @@ coverage/
 .idea/
 .vscode/*
 !.vscode/extensions.json
+
+todo.md
